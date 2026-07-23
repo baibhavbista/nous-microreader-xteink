@@ -6,6 +6,7 @@
 
 #include "../Application.h"
 #include "../HeapLog.h"
+#include "../content/BookKey.h"
 #include "../display/ui_font_small.h"
 
 #ifdef ESP_PLATFORM
@@ -35,25 +36,6 @@ uint64_t ReaderScreen::reading_ms_total() const {
 
 void ReaderScreen::pause() {
   tracker_.on_pause(now_ms_());
-}
-
-// ---------------------------------------------------------------------------
-// ReaderScreen — path helpers
-// ---------------------------------------------------------------------------
-
-std::string ReaderScreen::book_stem_() const {
-  const char* name = path_.c_str();
-  const char* sep = std::strrchr(name, '/');
-#ifdef _WIN32
-  const char* bsep = std::strrchr(name, '\\');
-  if (bsep && (!sep || bsep > sep))
-    sep = bsep;
-#endif
-  if (sep)
-    name = sep + 1;
-  const char* dot = std::strrchr(name, '.');
-  size_t len = dot ? static_cast<size_t>(dot - name) : std::strlen(name);
-  return std::string(name, len);
 }
 
 // ---------------------------------------------------------------------------
@@ -306,14 +288,17 @@ void ReaderScreen::start(DrawBuffer& buf, IRuntime& runtime) {
     app_->font_manager()->ensure_ready(buf);
   MR_LOGI("reader", "font ready");
 
-  // Build cache path: <data_dir>/cache/<stem>/book.mrb
-  book_cache_dir_ = data_dir_ + "/cache/" + book_stem_();
+  // Build cache path: <data_dir>/cache/<book_key>/book.mrb, keyed by the full
+  // EPUB path. Keying by filename stem meant two books called book.epub in
+  // different folders shared one conversion — and therefore one set of
+  // metadata, one bookmark and one reading total.
+  book_cache_dir_ = book_cache_dir(path_.c_str(), data_dir_.c_str());
+  mrb_path_ = book_cache_dir_ + "/book.mrb";
 #ifdef ESP_PLATFORM
   mkdir(book_cache_dir_.c_str(), 0775);
 #else
   std::filesystem::create_directories(book_cache_dir_);
 #endif
-  mrb_path_ = book_cache_dir_ + "/book.mrb";
 
   MR_LOGI("reader", "mrb_path='%s'", mrb_path_.c_str());
   bool mrb_ok = mrb_.open(mrb_path_.c_str());
@@ -391,10 +376,13 @@ void ReaderScreen::start(DrawBuffer& buf, IRuntime& runtime) {
     }
   }
 
-  // Derive a stable book key from MRB metadata (title + author).
-  // This survives epub file renames while staying unique across different books.
-  book_key_ = make_book_key(mrb_.metadata());
-  pos_path_ = std::string(data_dir_) + "/data/" + book_key_ + ".pos";
+  // Key the bookmark by the EPUB path, matching the cache. The previous key
+  // hashed title+author+language, so duplicate editions — and every book whose
+  // metadata was entirely absent, which all hashed the empty string — shared a
+  // single .pos: one reading position and one set of statistics between them.
+  // load_position_() migrates an existing metadata-keyed file forward.
+  book_key_ = book_key_from_path(path_.c_str());
+  pos_path_ = book_pos_path(path_.c_str(), data_dir_.c_str());
 
   open_ok_ = true;
   chapter_idx_ = 0;
@@ -1151,27 +1139,36 @@ void ReaderScreen::load_position_() {
   if (pos_path_.empty())
     return;
 
-  // Try the current (hash-based) key first.
+  // Current key: derived from the EPUB path.
   FILE* f = std::fopen(pos_path_.c_str(), "r");
-  bool migrating = false;
 
-  // If not found, try the legacy slug key so existing .pos files still load.
+  // Otherwise fall back through the older key schemes, newest first, so an
+  // existing bookmark survives the upgrade:
+  //   1. the metadata hash (title|author|language)
+  //   2. the original ASCII slug
+  // The old file is copied forward, never deleted. Leaving a harmless stale
+  // sidecar is simpler and safer than a delete step: the path-keyed file now
+  // exists and takes precedence, so the old one is never read again. (This also
+  // sidesteps the original bug where the source was unlinked immediately after
+  // opening, losing the reader's place if anything failed afterward.)
+  std::string migrate_from;
   if (!f) {
-    std::string legacy_key = make_book_key_legacy(mrb_.metadata(), path_.c_str());
-    std::string legacy_path = std::string(data_dir_) + "/data/" + legacy_key + ".pos";
-    if (legacy_path != pos_path_) {
-      f = std::fopen(legacy_path.c_str(), "r");
+    const std::string candidates[] = {
+        std::string(data_dir_) + "/data/" + make_book_key(mrb_.metadata()) + ".pos",
+        std::string(data_dir_) + "/data/" + make_book_key_legacy(mrb_.metadata(), path_.c_str()) + ".pos",
+    };
+    for (const std::string& candidate : candidates) {
+      if (candidate == pos_path_)
+        continue;
+      f = std::fopen(candidate.c_str(), "r");
       if (f) {
-        migrating = true;
-        MR_LOGI("reader", "Migrating legacy pos file: '%s' -> '%s'", legacy_path.c_str(), pos_path_.c_str());
-#ifdef ESP_PLATFORM
-        unlink(legacy_path.c_str());
-#else
-        std::remove(legacy_path.c_str());
-#endif
+        migrate_from = candidate;
+        MR_LOGI("reader", "Migrating pos file: '%s' -> '%s'", candidate.c_str(), pos_path_.c_str());
+        break;
       }
     }
   }
+  const bool migrating = !migrate_from.empty();
 
   if (!f)
     return;
@@ -1183,13 +1180,18 @@ void ReaderScreen::load_position_() {
     saved_chapter_idx_ = ch;
     saved_page_pos_ = PagePosition{static_cast<uint16_t>(para), static_cast<uint16_t>(line), static_cast<uint32_t>(to)};
 
-    // Statistics written before the current epoch came from the broken
-    // accounting (menus and idle time billed as reading, and an index that
-    // accumulated an already-cumulative total). They are not repairable, so
-    // drop them — the reading position above is unaffected and is kept.
-    // Gate on the epoch value, not the field count: a file can carry eight
-    // fields and still predate the fix.
-    const bool stats_trusted = (scanned >= 8 && epoch == kStatsEpoch);
+    // Only trust statistics from this book's own path-keyed file. Two cases
+    // reset the stats (position is always kept):
+    //   * pre-epoch files — from the broken accounting that billed menus and
+    //     idle time and accumulated an already-cumulative total (gate on the
+    //     epoch value, not the field count: a file can carry eight fields and
+    //     still predate the fix); and
+    //   * anything reached by key migration — the old metadata/slug key is
+    //     shared by duplicate-metadata books, so trusting its stats would copy
+    //     one book's reading time onto every book that migrates from it. That
+    //     is exactly the wrong-book attribution this change removes. Migration
+    //     recovers the reading position only.
+    const bool stats_trusted = (!migrating && scanned >= 8 && epoch == kStatsEpoch);
     if (stats_trusted) {
       times_opened_ = static_cast<uint32_t>(topen);
       reading_ms_base_ = static_cast<uint64_t>(rms);
@@ -1204,6 +1206,12 @@ void ReaderScreen::load_position_() {
     MR_LOGI("reader", "Loaded pos ch=%u para=%u line=%u to=%u opens=%u rms=%llu ptc=%u (scanned=%d trusted=%d)",
             ch, para, line, to, topen, rms, ptc, scanned, (int)stats_trusted);
     if (migrating) {
+      // Copy the reading position to the new path-keyed file so later opens find
+      // it directly; the source is left in place. Statistics are already zeroed
+      // above (stats_trusted is false while migrating), so nothing ambiguous is
+      // carried forward. A position shared by duplicate-metadata books is
+      // unavoidable — there is one legacy file and no record of its owner — but
+      // it self-corrects the moment each book saves its own path-keyed bookmark.
       FILE* fw = std::fopen(pos_path_.c_str(), "w");
       if (fw) {
         std::fprintf(fw, "%u %u %u %u %u %llu %u %u\n", ch, para, line, to,

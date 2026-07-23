@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "../HeapLog.h"
+#include "BookKey.h"
 
 namespace microreader {
 
@@ -131,22 +132,12 @@ bool Book::write_cover_bin(const char* cover_path, int max_w, int max_h,
   return true;
 }
 
-static std::string epub_stem_(const char* epub_path) {
-  const char* p = epub_path;
-  const char* slash = nullptr;
-  for (const char* c = p; *c; ++c)
-    if (*c == '/' || *c == '\\') slash = c;
-  const char* name = slash ? slash + 1 : p;
-  const char* dot = std::strrchr(name, '.');
-  return dot ? std::string(name, static_cast<size_t>(dot - name)) : std::string(name);
-}
-
 std::string cover_bin_path(const char* epub_path, const char* data_dir) {
-  return std::string(data_dir) + "/cache/" + epub_stem_(epub_path) + "/cover.bin";
+  return book_cache_dir(epub_path, data_dir) + "/cover.bin";
 }
 
 std::string cover_sleep_bin_path(const char* epub_path, const char* data_dir) {
-  return std::string(data_dir) + "/cache/" + epub_stem_(epub_path) + "/cover_sleep.bin";
+  return book_cache_dir(epub_path, data_dir) + "/cover_sleep.bin";
 }
 
 }  // namespace microreader

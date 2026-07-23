@@ -7,6 +7,7 @@
 #include "../Application.h"
 #include "../content/Book.h"
 #include "../content/BookIndex.h"
+#include "../content/BookKey.h"
 #include "../content/mrb/MrbConverter.h"
 
 #ifdef ESP_PLATFORM
@@ -17,19 +18,6 @@
 #endif
 
 namespace microreader {
-
-std::string ConvertAllScreen::derive_stem_(const std::string& path) {
-  const char* name = path.c_str();
-  const char* sep = std::strrchr(name, '/');
-#ifdef _WIN32
-  const char* bsep = std::strrchr(name, '\\');
-  if (bsep && (!sep || bsep > sep)) sep = bsep;
-#endif
-  if (sep) name = sep + 1;
-  const char* dot = std::strrchr(name, '.');
-  size_t len = dot ? static_cast<size_t>(dot - name) : std::strlen(name);
-  return std::string(name, len);
-}
 
 void ConvertAllScreen::scan_jobs_() {
   jobs_.clear();
@@ -45,11 +33,11 @@ void ConvertAllScreen::scan_jobs_() {
     BookJob job;
     job.path = std::string(e.path.view(pool));
     job.title = std::string(e.title.view(pool));
-    std::string stem = derive_stem_(job.path);
-    job.mrb_path = std::string(app_->data_dir_) + "/cache/" + stem + "/book.mrb";
-    FILE* f = std::fopen(job.mrb_path.c_str(), "rb");
-    if (f) {
-      std::fclose(f);
+    // Convert into the path-keyed location. The "already done" probe checks
+    // only that location, so a pre-identity stem-keyed cache reads as not-done
+    // and the book reconverts once on upgrade.
+    job.mrb_path = book_mrb_path(job.path.c_str(), app_->data_dir_);
+    if (book_mrb_exists(job.path.c_str(), app_->data_dir_)) {
       job.done = true;
       job.skipped = true;
     }

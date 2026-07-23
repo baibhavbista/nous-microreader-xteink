@@ -52,9 +52,14 @@ add_library(nous_content STATIC
 target_include_directories(nous_content PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../lib)
 target_link_libraries(nous_content PUBLIC miniz)
 
-# Fast unit tests — no EPUB fixtures, no display, runs in milliseconds.
+# Fast unit tests — one tiny bundled EPUB fixture, runs in milliseconds.
 add_executable(unit_tests
     unit/ReadingActivityTrackerTest.cpp
     unit/BookIndexStatsEpochTest.cpp
+    unit/BookIdentityTest.cpp
+)
+target_include_directories(unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_compile_definitions(unit_tests PRIVATE
+    TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
 )
 target_link_libraries(unit_tests PRIVATE nous_content gtest gtest_main)
