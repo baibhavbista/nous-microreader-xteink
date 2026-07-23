@@ -7,6 +7,7 @@
 
 #include "../Application.h"
 #include "../content/BookIndex.h"
+#include "../content/BookKey.h"
 
 #ifdef ESP_PLATFORM
 #include <dirent.h>
@@ -292,16 +293,8 @@ void MainMenu::populate_list_() {
     e.author_ref = idx.author;
     e.last_open_order = idx.last_open_order;
     e.read_time_ms = idx.read_time_ms;
-    if (check_mrb) {
-      const char* name = e.path.c_str();
-      const char* sep = std::strrchr(name, '/');
-      if (sep) name = sep + 1;
-      const char* dot = std::strrchr(name, '.');
-      std::string stem(name, dot ? static_cast<size_t>(dot - name) : std::strlen(name));
-      std::string mrb_path = std::string(app_->data_dir_) + "/cache/" + stem + "/book.mrb";
-      FILE* mf = std::fopen(mrb_path.c_str(), "rb");
-      if (mf) { std::fclose(mf); e.mrb_exists = true; }
-    }
+    if (check_mrb)
+      e.mrb_exists = book_mrb_exists(e.path.c_str(), app_->data_dir_);
     entries_.push_back(std::move(e));
   }
 

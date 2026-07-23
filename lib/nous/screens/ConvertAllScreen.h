@@ -47,7 +47,6 @@ class ConvertAllScreen final : public IScreen {
   int failed_count_ = 0;
   bool cancel_requested_ = false;
 
-  static std::string derive_stem_(const std::string& path);
   void scan_jobs_();
   void draw_done_(DrawBuffer& buf) const;
 };

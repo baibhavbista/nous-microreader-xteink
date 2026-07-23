@@ -229,6 +229,12 @@ bool BookIndex::rename_in_place(const std::string& src, const std::string& dst, 
   if (it == entries_.end())
     return false;  // src not indexed — caller may fall back to index_file(dst)
   it->path = pool_.add(dst);
+  // Book state (conversion cache, bookmark) is keyed by path, so a rename
+  // orphans the old reading total — the reader will recount from zero under the
+  // new key. Zero the index total now so the book list doesn't briefly show the
+  // old value before the reader overwrites it. last_open_order is kept so the
+  // book stays where the user expects it in a recency sort.
+  it->read_time_ms = 0;
   ++generation_;
   return save(index_path);
 }
@@ -262,12 +268,22 @@ void BookIndex::update_read_time(std::string_view path, uint64_t ms, const std::
 }
 
 void BookIndex::build_index(const std::string& root_dir, DrawBuffer& buf) {
-  struct OldStats { std::string key; uint32_t order; uint64_t read_time_ms; };
+  // Carry per-book state across the rescan, matched by exact path only. The
+  // old code matched on title+author, which assigned state by filesystem
+  // traversal order whenever two books shared metadata — and every book with
+  // both fields empty shared one key, so one book's reading time was stamped
+  // onto all of them. Path-only matching cannot misattribute; the cost is that
+  // an EPUB renamed or moved outside the device loses its stats on rescan.
+  // (The device's own serial rename preserves the entry via rename_in_place.)
+  struct OldStats {
+    std::string path;
+    uint32_t order;
+    uint64_t read_time_ms;
+  };
   std::vector<OldStats> old_stats;
   for (const auto& e : entries_)
     if (e.last_open_order > 0 || e.read_time_ms > 0)
-      old_stats.push_back({e.title.to_string(pool_) + '\x01' + e.author.to_string(pool_),
-                           e.last_open_order, e.read_time_ms});
+      old_stats.push_back({e.path.to_string(pool_), e.last_open_order, e.read_time_ms});
 
   entries_.clear();
   pool_.reset();
@@ -291,9 +307,9 @@ void BookIndex::build_index(const std::string& root_dir, DrawBuffer& buf) {
       auto meta = book.metadata();
       const std::string author = meta.author.value_or("");
       add_entry(path, meta.title, author);
-      const std::string key = std::string(meta.title) + '\x01' + author;
+
       for (const auto& old : old_stats) {
-        if (old.key == key) {
+        if (old.path == path) {
           entries_.back().last_open_order = old.order;
           entries_.back().read_time_ms = old.read_time_ms;
           break;

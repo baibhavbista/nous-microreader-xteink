@@ -111,11 +111,11 @@ class Book {
 };
 
 // Derive the cover.bin path for an epub file (small display thumbnail).
-// Returns: {data_dir}/cache/{epub_stem}/cover.bin
+// Returns: {data_dir}/cache/{book_key}/cover.bin — see BookKey.h.
 std::string cover_bin_path(const char* epub_path, const char* data_dir);
 
 // Derive the cover_sleep.bin path for an epub file (full-res sleep screen).
-// Returns: {data_dir}/cache/{epub_stem}/cover_sleep.bin
+// Returns: {data_dir}/cache/{book_key}/cover_sleep.bin — see BookKey.h.
 std::string cover_sleep_bin_path(const char* epub_path, const char* data_dir);
 
 }  // namespace microreader
